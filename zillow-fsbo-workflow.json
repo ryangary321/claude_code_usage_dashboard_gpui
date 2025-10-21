@@ -1,0 +1,468 @@
+{
+  "name": "Zillow FSBO Property Analyzer",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * *"
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Daily Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [250, 300],
+      "notes": "Runs daily at 9 AM to check for new FSBO listings with price reductions"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://zillow-com1.p.rapidapi.com/propertyExtendedSearch",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "rapidApiApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "location",
+              "value": "={{ $json.targetCity || 'Phoenix, AZ' }}"
+            },
+            {
+              "name": "status_type",
+              "value": "ForSale"
+            },
+            {
+              "name": "home_type",
+              "value": "Houses"
+            },
+            {
+              "name": "isForSaleByOwner",
+              "value": "true"
+            },
+            {
+              "name": "doz",
+              "value": "14"
+            },
+            {
+              "name": "isPriceReduced",
+              "value": "true"
+            },
+            {
+              "name": "isAuction",
+              "value": "false"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-RapidAPI-Key",
+              "value": "={{ $credentials.rapidApiKey }}"
+            },
+            {
+              "name": "X-RapidAPI-Host",
+              "value": "zillow-com1.p.rapidapi.com"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "zillow-search",
+      "name": "Search Zillow FSBO",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [450, 300],
+      "notes": "Searches for FSBO properties with recent price reductions"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": ""
+          },
+          "conditions": [
+            {
+              "id": "filter-1",
+              "leftValue": "={{ $json.contactInfo }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            },
+            {
+              "id": "filter-2",
+              "leftValue": "={{ $json.priceReduction }}",
+              "rightValue": "0",
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            },
+            {
+              "id": "filter-3",
+              "leftValue": "={{ $json.zpid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "filter-properties",
+      "name": "Filter Valid Properties",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2,
+      "position": [650, 300],
+      "notes": "Only keep properties with contact info and valid data"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "split-properties",
+      "name": "Split Properties",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [850, 300],
+      "notes": "Process each property individually"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://zillow-com1.p.rapidapi.com/regionStats",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "rapidApiApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "location",
+              "value": "={{ $json.address.city }}, {{ $json.address.state }}"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-RapidAPI-Key",
+              "value": "={{ $credentials.rapidApiKey }}"
+            },
+            {
+              "name": "X-RapidAPI-Host",
+              "value": "zillow-com1.p.rapidapi.com"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "get-market-data",
+      "name": "Get Market Data",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1050, 300],
+      "notes": "Fetch market statistics for the property location"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Market Analysis Engine\nconst property = $input.first().json;\nconst marketData = property.marketData || {};\n\n// Helper function to calculate market trend score\nfunction calculateTrendScore(current, previous) {\n  if (!current || !previous || previous === 0) return 0;\n  const change = ((current - previous) / previous) * 100;\n  return Math.max(-10, Math.min(10, change / 5)); // Scale to -10 to +10\n}\n\n// Extract market metrics\nconst currentInventory = marketData.inventory?.current || 0;\nconst previousInventory = marketData.inventory?.sixMonthsAgo || currentInventory;\nconst medianListPrice = marketData.medianListPrice || 0;\nconst medianSalePrice = marketData.medianSalePrice || 0;\nconst daysToPending = marketData.daysToPending?.current || 30;\nconst historicalDaysToPending = marketData.daysToPending?.yearAgo || daysToPending;\nconst saleToListRatio = medianListPrice > 0 ? (medianSalePrice / medianListPrice) : 1.0;\nconst sellingAboveList = marketData.percentSellingAboveList || 0;\nconst sellingBelowList = marketData.percentSellingBelowList || 0;\n\n// Calculate trend scores\nconst inventoryTrend = calculateTrendScore(currentInventory, previousInventory);\nconst priceTrend = calculateTrendScore(medianListPrice, marketData.medianListPrice?.yearAgo || medianListPrice);\nconst speedTrend = -calculateTrendScore(daysToPending, historicalDaysToPending); // Negative because faster is better for sellers\n\n// Overall market score (-10 to +10, where +10 is strong seller's market)\nconst overallScore = (priceTrend + speedTrend - inventoryTrend) / 3;\n\n// Determine market type\nlet marketType, negotiationPower, recommendedStrategy;\nif (overallScore >= 3) {\n  marketType = \"Seller's Market\";\n  negotiationPower = \"Low\";\n  recommendedStrategy = \"Be prepared to move quickly. Offer close to asking price with minimal contingencies. Highlight cash offers and quick closing.\";\n} else if (overallScore <= -3) {\n  marketType = \"Buyer's Market\";\n  negotiationPower = \"High\";\n  recommendedStrategy = \"Negotiate aggressively. Start with 10-15% below asking. Take time for thorough inspections. Request seller concessions.\";\n} else {\n  marketType = \"Balanced Market\";\n  negotiationPower = \"Medium\";\n  recommendedStrategy = \"Fair negotiation possible. Offer 5-10% below asking. Standard contingencies acceptable. Focus on property-specific issues.\";\n}\n\n// Market cycle position\nlet cyclePosition;\nif (speedTrend > 3 && inventoryTrend < -2) {\n  cyclePosition = \"Early Seller's Market\";\n} else if (speedTrend < -3 && inventoryTrend > 2) {\n  cyclePosition = \"Early Buyer's Market\";\n} else if (Math.abs(overallScore) < 2) {\n  cyclePosition = \"Transitional/Balanced\";\n} else {\n  cyclePosition = overallScore > 0 ? \"Mid Seller's Market\" : \"Mid Buyer's Market\";\n}\n\n// Risk assessment\nlet riskLevel;\nif (overallScore > 5 && saleToListRatio > 1.05) {\n  riskLevel = \"High - Overheated market, prices may correct\";\n} else if (overallScore < -5 && daysToPending > 60) {\n  riskLevel = \"Medium - Slow market, but opportunities exist\";\n} else {\n  riskLevel = \"Low - Stable market conditions\";\n}\n\n// Generate comprehensive market analysis\nconst marketAnalysis = {\n  location: `${property.address.city}, ${property.address.state}`,\n  marketType: marketType,\n  overallScore: overallScore.toFixed(1),\n  \n  keyMetrics: {\n    medianListPrice: `$${medianListPrice.toLocaleString()}`,\n    medianSalePrice: `$${medianSalePrice.toLocaleString()}`,\n    saleToListRatio: `${(saleToListRatio * 100).toFixed(1)}%`,\n    daysToPending: daysToPending,\n    currentInventory: currentInventory,\n    sellingAboveList: `${sellingAboveList}%`,\n    sellingBelowList: `${sellingBelowList}%`\n  },\n  \n  trends: {\n    inventoryTrend: inventoryTrend > 0 ? \"Increasing\" : inventoryTrend < 0 ? \"Decreasing\" : \"Stable\",\n    priceTrend: priceTrend > 0 ? \"Rising\" : priceTrend < 0 ? \"Falling\" : \"Stable\",\n    speedTrend: speedTrend > 0 ? \"Accelerating\" : speedTrend < 0 ? \"Slowing\" : \"Stable\"\n  },\n  \n  strategy: {\n    marketType: marketType,\n    cyclePosition: cyclePosition,\n    negotiationPower: negotiationPower,\n    recommendedStrategy: recommendedStrategy,\n    riskLevel: riskLevel\n  },\n  \n  analysis: `Market Analysis for ${property.address.city}, ${property.address.state}:\\n\\n` +\n    `MARKET TYPE: ${marketType} (Score: ${overallScore.toFixed(1)}/10)\\n` +\n    `CYCLE POSITION: ${cyclePosition}\\n\\n` +\n    `KEY INDICATORS:\\n` +\n    `• Median List: $${medianListPrice.toLocaleString()} | Sale: $${medianSalePrice.toLocaleString()}\\n` +\n    `• Sale-to-List Ratio: ${(saleToListRatio * 100).toFixed(1)}%\\n` +\n    `• Days to Pending: ${daysToPending} days\\n` +\n    `• Inventory Trend: ${inventoryTrend > 0 ? '↑' : inventoryTrend < 0 ? '↓' : '→'} ${Math.abs(inventoryTrend).toFixed(1)}\\n` +\n    `• ${sellingAboveList}% selling above list, ${sellingBelowList}% below\\n\\n` +\n    `NEGOTIATION POSITION:\\n` +\n    `Your Power: ${negotiationPower}\\n` +\n    `${recommendedStrategy}\\n\\n` +\n    `RISK ASSESSMENT: ${riskLevel}`\n};\n\n// Merge market analysis with property data\nreturn [{ \n  json: { \n    ...property, \n    marketAnalysis: marketAnalysis\n  } \n}];"
+      },
+      "id": "analyze-market",
+      "name": "Analyze Market",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1250, 300],
+      "notes": "Comprehensive market analysis with trends and strategy"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Investment Calculator Engine\nconst item = $input.first().json;\n\n// Property details\nconst purchasePrice = item.price || 0;\nconst bedrooms = item.bedrooms || 0;\nconst bathrooms = item.bathrooms || 0;\nconst sqft = item.livingArea || 0;\nconst address = item.address || {};\nconst rentEstimate = item.rentZestimate || null;\n\n// Calculate rental estimate if not available (1% rule fallback)\nconst monthlyRent = rentEstimate || (purchasePrice * 0.01);\n\n// Financing assumptions\nconst downPaymentPercent = 0.20; // 20%\nconst downPayment = purchasePrice * downPaymentPercent;\nconst closingCostsPercent = 0.03; // 3%\nconst closingCosts = purchasePrice * closingCostsPercent;\nconst totalInitialInvestment = downPayment + closingCosts;\n\nconst loanAmount = purchasePrice - downPayment;\nconst interestRate = 0.07; // 7% annual\nconst loanTermYears = 30;\nconst monthlyInterestRate = interestRate / 12;\nconst numberOfPayments = loanTermYears * 12;\n\n// Calculate monthly mortgage payment (P&I)\nconst monthlyMortgage = loanAmount * \n  (monthlyInterestRate * Math.pow(1 + monthlyInterestRate, numberOfPayments)) / \n  (Math.pow(1 + monthlyInterestRate, numberOfPayments) - 1);\n\n// Monthly operating expenses\nconst propertyTaxRate = 0.02; // 2% annually\nconst monthlyPropertyTax = (purchasePrice * propertyTaxRate) / 12;\n\nconst insuranceRate = 0.005; // 0.5% annually\nconst monthlyInsurance = (purchasePrice * insuranceRate) / 12;\n\nconst maintenanceRate = 0.01; // 1% annually\nconst monthlyMaintenance = (purchasePrice * maintenanceRate) / 12;\n\nconst vacancyRate = 0.08; // 8% vacancy\nconst vacancyReserve = monthlyRent * vacancyRate;\n\n// Total monthly expenses\nconst totalMonthlyExpenses = monthlyMortgage + monthlyPropertyTax + \n  monthlyInsurance + monthlyMaintenance + vacancyReserve;\n\n// Cash flow calculation\nconst monthlyCashFlow = monthlyRent - totalMonthlyExpenses;\nconst annualCashFlow = monthlyCashFlow * 12;\n\n// ROI calculation\nconst cashOnCashROI = totalInitialInvestment > 0 ? \n  (annualCashFlow / totalInitialInvestment) * 100 : 0;\n\n// Break-even analysis\nconst monthsToBreakEven = monthlyCashFlow > 0 ? \n  totalInitialInvestment / monthlyCashFlow : null;\n\n// Market-adjusted offer price based on market analysis\nconst marketScore = item.marketAnalysis?.overallScore || 0;\nlet offerDiscountPercent;\nif (marketScore >= 3) {\n  // Seller's market - offer closer to asking\n  offerDiscountPercent = 0.05; // 5% below\n} else if (marketScore <= -3) {\n  // Buyer's market - offer more aggressively\n  offerDiscountPercent = 0.15; // 15% below\n} else {\n  // Balanced market\n  offerDiscountPercent = 0.10; // 10% below\n}\n\nconst suggestedOfferPrice = purchasePrice * (1 - offerDiscountPercent);\n\n// Build detailed investment metrics\nconst investmentMetrics = {\n  propertyDetails: {\n    address: `${address.streetAddress || ''}, ${address.city || ''}, ${address.state || ''} ${address.zipcode || ''}`,\n    bedrooms: bedrooms,\n    bathrooms: bathrooms,\n    sqft: sqft,\n    listPrice: purchasePrice\n  },\n  \n  purchase: {\n    purchasePrice: purchasePrice,\n    downPayment: downPayment,\n    downPaymentPercent: (downPaymentPercent * 100).toFixed(0) + '%',\n    closingCosts: closingCosts,\n    loanAmount: loanAmount,\n    totalInitialInvestment: totalInitialInvestment\n  },\n  \n  monthlyIncome: {\n    estimatedRent: monthlyRent,\n    source: rentEstimate ? 'RentZestimate' : '1% Rule Estimate'\n  },\n  \n  monthlyExpenses: {\n    mortgage: monthlyMortgage,\n    propertyTax: monthlyPropertyTax,\n    insurance: monthlyInsurance,\n    maintenance: monthlyMaintenance,\n    vacancyReserve: vacancyReserve,\n    total: totalMonthlyExpenses\n  },\n  \n  returns: {\n    monthlyCashFlow: monthlyCashFlow,\n    annualCashFlow: annualCashFlow,\n    cashOnCashROI: cashOnCashROI,\n    monthsToBreakEven: monthsToBreakEven\n  },\n  \n  offer: {\n    suggestedOfferPrice: suggestedOfferPrice,\n    discountPercent: (offerDiscountPercent * 100).toFixed(0) + '%',\n    marketJustification: item.marketAnalysis?.strategy?.marketType || 'Market analysis pending'\n  },\n  \n  summary: `INVESTMENT ANALYSIS\\n\\n` +\n    `Property: ${bedrooms}bed/${bathrooms}bath, ${sqft} sqft\\n` +\n    `List Price: $${purchasePrice.toLocaleString()}\\n` +\n    `Suggested Offer: $${suggestedOfferPrice.toLocaleString()} (${(offerDiscountPercent * 100).toFixed(0)}% below)\\n\\n` +\n    `INITIAL INVESTMENT:\\n` +\n    `Down Payment (20%): $${downPayment.toLocaleString()}\\n` +\n    `Closing Costs (3%): $${closingCosts.toLocaleString()}\\n` +\n    `Total Required: $${totalInitialInvestment.toLocaleString()}\\n\\n` +\n    `MONTHLY ANALYSIS:\\n` +\n    `Estimated Rent: $${monthlyRent.toLocaleString()}\\n` +\n    `Mortgage (P&I): $${monthlyMortgage.toLocaleString()}\\n` +\n    `Property Tax: $${monthlyPropertyTax.toLocaleString()}\\n` +\n    `Insurance: $${monthlyInsurance.toLocaleString()}\\n` +\n    `Maintenance: $${monthlyMaintenance.toLocaleString()}\\n` +\n    `Vacancy Reserve: $${vacancyReserve.toLocaleString()}\\n` +\n    `Total Expenses: $${totalMonthlyExpenses.toLocaleString()}\\n\\n` +\n    `CASH FLOW: $${monthlyCashFlow.toLocaleString()}/month\\n` +\n    `Annual: $${annualCashFlow.toLocaleString()}\\n` +\n    `Cash-on-Cash ROI: ${cashOnCashROI.toFixed(2)}%\\n` +\n    `Break-even: ${monthsToBreakEven ? monthsToBreakEven.toFixed(1) + ' months' : 'N/A'}`\n};\n\n// Return enhanced property with investment metrics\nreturn [{ \n  json: { \n    ...item,\n    investmentMetrics: investmentMetrics,\n    monthlyCashFlow: monthlyCashFlow,\n    expectedROI: cashOnCashROI,\n    offerPrice: suggestedOfferPrice\n  } \n}];"
+      },
+      "id": "calculate-investment",
+      "name": "Calculate Investment Metrics",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1450, 300],
+      "notes": "Comprehensive investment analysis with cash flow and ROI"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": ""
+          },
+          "conditions": [
+            {
+              "id": "positive-cashflow",
+              "leftValue": "={{ $json.monthlyCashFlow }}",
+              "rightValue": "0",
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "filter-profitable",
+      "name": "Filter Positive Cash Flow",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2,
+      "position": [1650, 300],
+      "notes": "Only process properties with positive cash flow"
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "modelId": "gpt-4-turbo-preview",
+        "messages": {
+          "values": [
+            {
+              "content": "=You are a professional real estate investor creating a personalized outreach message to a homeowner who has their property listed as For Sale By Owner (FSBO) and recently reduced the price.\n\nCreate a professional, personalized communication script that includes:\n\n1. A warm, professional introduction\n2. Reference to their specific property and recent price reduction\n3. A strategic cash offer based on the market analysis\n4. Local market statistics to build credibility\n5. Clear value proposition for why they should consider your offer\n6. A specific call to action\n\nProperty Details:\n{{ $json.investmentMetrics.propertyDetails.address }}\nList Price: ${{ $json.price }}\nSuggested Offer: ${{ $json.offerPrice }}\n\nMarket Analysis:\n{{ $json.marketAnalysis.analysis }}\n\nInvestment Metrics:\n{{ $json.investmentMetrics.summary }}\n\nMarket Type: {{ $json.marketAnalysis.strategy.marketType }}\nRecommended Strategy: {{ $json.marketAnalysis.strategy.recommendedStrategy }}\n\nCreate a compelling message that is:\n- Professional but personable\n- Data-driven but not overly technical\n- Respectful of their situation\n- Clear about your serious interest\n- Specific to their property and market conditions\n\nFormat the output as:\n**Subject Line:** [Create engaging subject]\n\n**Message:**\n[Your message here]\n\n**Follow-up Strategy:**\n[Suggested follow-up approach based on market conditions]"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.7,
+          "maxTokens": 1500
+        }
+      },
+      "id": "generate-template",
+      "name": "Generate Communication Template",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.4,
+      "position": [1850, 300],
+      "credentials": {
+        "openAiApi": {
+          "id": "openai-credentials",
+          "name": "OpenAI API"
+        }
+      },
+      "notes": "Generate personalized outreach message using AI"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "base": {
+          "__rl": true,
+          "value": "={{ $credentials.airtableBaseId }}",
+          "mode": "id"
+        },
+        "table": {
+          "__rl": true,
+          "value": "={{ $credentials.airtableTableId }}",
+          "mode": "id"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Property ID": "={{ $json.zpid }}",
+            "Address": "={{ $json.investmentMetrics.propertyDetails.address }}",
+            "Price": "={{ $json.price }}",
+            "Status": "Uncontacted",
+            "Phone Number": "={{ $json.contactInfo.phone || 'N/A' }}",
+            "Communication Template": "={{ $json.communicationTemplate }}",
+            "Market Analysis": "={{ $json.marketAnalysis.analysis }}",
+            "Offer Price": "={{ $json.offerPrice }}",
+            "Investment Metrics": "={{ $json.investmentMetrics.summary }}",
+            "Expected Cash Flow": "={{ $json.monthlyCashFlow }}",
+            "Expected ROI": "={{ $json.expectedROI }}",
+            "Follow-up Date": "={{ $now.plus(3, 'days').toFormat('yyyy-MM-dd') }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "save-to-airtable",
+      "name": "Save to Airtable",
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2,
+      "position": [2050, 300],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "airtable-credentials",
+          "name": "Airtable Personal Access Token"
+        }
+      },
+      "notes": "Store property data and analysis in Airtable"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract the communication template from OpenAI response\nconst item = $input.first().json;\nconst openAiResponse = item.response || item.message || '';\n\n// Merge with existing data\nreturn [{ \n  json: { \n    ...item, \n    communicationTemplate: openAiResponse\n  } \n}];"
+      },
+      "id": "format-output",
+      "name": "Format Output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1950, 300],
+      "notes": "Format the final output for Airtable"
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combinationMode": "mergeByPosition",
+        "options": {}
+      },
+      "id": "merge-data",
+      "name": "Merge Data",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [1750, 400],
+      "notes": "Combine property data with generated template"
+    }
+  ],
+  "connections": {
+    "Daily Schedule": {
+      "main": [
+        [
+          {
+            "node": "Search Zillow FSBO",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Zillow FSBO": {
+      "main": [
+        [
+          {
+            "node": "Filter Valid Properties",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Valid Properties": {
+      "main": [
+        [
+          {
+            "node": "Split Properties",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Properties": {
+      "main": [
+        [
+          {
+            "node": "Get Market Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Market Data": {
+      "main": [
+        [
+          {
+            "node": "Analyze Market",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze Market": {
+      "main": [
+        [
+          {
+            "node": "Calculate Investment Metrics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate Investment Metrics": {
+      "main": [
+        [
+          {
+            "node": "Filter Positive Cash Flow",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Positive Cash Flow": {
+      "main": [
+        [
+          {
+            "node": "Merge Data",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Generate Communication Template",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Communication Template": {
+      "main": [
+        [
+          {
+            "node": "Format Output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Output": {
+      "main": [
+        [
+          {
+            "node": "Merge Data",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Data": {
+      "main": [
+        [
+          {
+            "node": "Save to Airtable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 1,
+  "updatedAt": "2025-10-21T00:00:00.000Z",
+  "versionId": "1"
+}
